@@ -92,10 +92,10 @@ class MainActivity : Activity() {
             customViewCallback?.onCustomViewHidden()
             customViewCallback = null
             setContentView(webView)
-        } else if (webView.canGoBack()) {
-            webView.goBack()
         } else {
-            super.onBackPressed()
+            // Android Back always returns to the website home page,
+            // never to the previous WebView page.
+            webView.loadUrl("https://socials.ijk.ir/")
         }
     }
 
