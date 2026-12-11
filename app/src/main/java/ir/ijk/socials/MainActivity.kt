@@ -1,4 +1,3 @@
-
 package ir.ijk.socials
 
 import android.annotation.SuppressLint
@@ -22,7 +21,6 @@ class MainActivity : Activity() {
         private const val PICK_CONFIG_FILE = 1001
         private const val PREFS_NAME = "ijk_settings"
         private const val CONFIG_URI_KEY = "config_file_uri"
-        private const val HOME_URL = "https://socials.ijk.ir/"
     }
 
     private lateinit var webView: WebView
@@ -31,6 +29,9 @@ class MainActivity : Activity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    // آخرین آدرس معتبر خوانده‌شده از فایل (برای fallback در صورت خطا در بک‌زدن)
+    private var configUrl: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -61,8 +62,6 @@ class MainActivity : Activity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 javaScriptCanOpenWindowsAutomatically = true
                 setSupportMultipleWindows(false)
-
-                // فایل تنظیمات جداگانه و بدون ذخیره‌سازی محتوای آن خوانده می‌شود.
                 cacheMode = WebSettings.LOAD_DEFAULT
             }
 
@@ -84,7 +83,6 @@ class MainActivity : Activity() {
         setContentView(rootLayout)
 
         webView.webViewClient = object : WebViewClient() {
-
             override fun onPageStarted(
                 view: WebView?,
                 url: String?,
@@ -104,20 +102,16 @@ class MainActivity : Activity() {
                 request: android.webkit.WebResourceRequest?
             ): Boolean {
                 val url = request?.url ?: return false
-
-                // لینک‌های HTTP و HTTPS داخل برنامه باز می‌شوند.
                 return url.scheme != "https" && url.scheme != "http"
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-
             override fun onShowCustomView(
                 view: View?,
                 callback: CustomViewCallback?
             ) {
                 if (view == null) return
-
                 customView = view
                 customViewCallback = callback
                 setContentView(view)
@@ -128,7 +122,6 @@ class MainActivity : Activity() {
                 customView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
-
                 setContentView(rootLayout)
                 setFullscreen()
             }
@@ -159,7 +152,7 @@ class MainActivity : Activity() {
             return
         }
 
-        readConfig(Uri.parse(savedUri))
+        readConfig(Uri.parse(savedUri), isBackPress = false)
     }
 
     private fun chooseConfigFile() {
@@ -218,7 +211,7 @@ class MainActivity : Activity() {
                 .putString(CONFIG_URI_KEY, uri.toString())
                 .apply()
 
-            readConfig(uri)
+            readConfig(uri, isBackPress = false)
 
         } catch (e: Exception) {
             Toast.makeText(
@@ -231,10 +224,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun readConfig(uri: Uri) {
+    /**
+     * فایل تنظیمات را مستقیماً از حافظه می‌خواند (بدون کش) و آدرس داخل آن را لود می‌کند.
+     *
+     * @param isBackPress اگر true باشد (بک‌زدن)، در صورت خطا پنجره انتخاب فایل باز نمی‌شود
+     *                    و به آخرین آدرس معتبر خوانده‌شده برمی‌گردد.
+     */
+    private fun readConfig(uri: Uri, isBackPress: Boolean) {
         Thread {
             try {
-                // فایل در هر اجرا مستقیماً از حافظه خوانده می‌شود.
+                // فایل در هر اجرا مستقیماً از حافظه خوانده می‌شود (بدون کش).
                 val configText = contentResolver
                     .openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)
@@ -253,6 +252,7 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
+                        configUrl = url
                         handler.removeCallbacks(hideOverlayRunnable)
                         blackOverlay.visibility = View.VISIBLE
                         webView.loadUrl(url)
@@ -261,13 +261,30 @@ class MainActivity : Activity() {
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+
+                    if (isBackPress) {
+                        // در بک‌زدن، اگر فایل خراب/غیرقابل‌خواندن بود،
+                        // به آخرین آدرس معتبر خوانده‌شده برگرد.
+                        val fallback = configUrl
+                        if (!fallback.isNullOrBlank()) {
+                            handler.removeCallbacks(hideOverlayRunnable)
+                            blackOverlay.visibility = View.VISIBLE
+                            webView.loadUrl(fallback)
+                        } else {
+                            blackOverlay.visibility = View.GONE
+                            Toast.makeText(
+                                this,
+                                "خطا در خواندن config.txt",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } else {
                         Toast.makeText(
                             this,
                             "خطا در خواندن config.txt؛ لطفاً فایل را دوباره انتخاب کن.",
                             Toast.LENGTH_LONG
                         ).show()
-
                         chooseConfigFile()
                     }
                 }
@@ -277,17 +294,30 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android API")
     override fun onBackPressed() {
+        // اگر ویدیوی تمام‌صفحه در حال پخش است، ابتدا از آن خارج شو.
         if (customView != null) {
             customView = null
             customViewCallback?.onCustomViewHidden()
             customViewCallback = null
             setContentView(rootLayout)
             setFullscreen()
-        } else {
-            handler.removeCallbacks(hideOverlayRunnable)
-            blackOverlay.visibility = View.VISIBLE
-            webView.loadUrl(HOME_URL)
+            return
         }
+
+        handler.removeCallbacks(hideOverlayRunnable)
+
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val savedUri = prefs.getString(CONFIG_URI_KEY, null)
+
+        if (savedUri.isNullOrBlank()) {
+            // اگر هنوز فایلی انتخاب نشده، انتخاب‌گر را باز کن.
+            chooseConfigFile()
+            return
+        }
+
+        // هر بار فایل دوباره خوانده می‌شود تا تغییرات نرم‌افزار دیگر اعمال شود (بدون کش).
+        blackOverlay.visibility = View.VISIBLE
+        readConfig(Uri.parse(savedUri), isBackPress = true)
     }
 
     override fun onDestroy() {
